@@ -811,10 +811,7 @@
         <div><label style="font-size:12px;font-weight:600">Penyakit fokus</label><br><select id="bulFokus" style="min-width:220px"></select></div>
         <div><label style="font-size:12px;font-weight:600">Batas lapor tepat waktu</label><br>
           <select id="bulBatas" style="min-width:200px">
-            <option value="1|12|0">Senin 12.00 (setelah minggu berakhir)</option>
-            <option value="1|23|59">Senin 23.59</option>
-            <option value="2|12|0">Selasa 12.00</option>
-            <option value="0|23|59">Minggu 23.59 (akhir minggu)</option>
+            <option value="2|23|59">Selasa 23.59</option>
           </select></div>
         <button class="btn" onclick="bulBuat()">Buat Buletin</button>
       </div>
@@ -4334,7 +4331,7 @@ function bulBuat(){
   const umur=[["< 1 th",0],["1-4 th",0],["5-9 th",0],["10-14 th",0],["≥ 15 th",0]];
   kF.forEach(k=>{let n=parseFloat(k.umur);if(isNaN(n))return;if(k.umur_satuan==="Bulan")n/=12;else if(k.umur_satuan==="Hari")n/=365;umur[n<1?0:n<5?1:n<10?2:n<15?3:4][1]++;});
   const desaC=cnt(kF,k=>k.desa||"Tidak diketahui"),desaS=Object.entries(desaC).sort((a,b)=>b[1]-a[1]).slice(0,12);
-  const bt=(document.getElementById("bulBatas")||{}).value||"1|12|0";
+  const bt=(document.getElementById("bulBatas")||{}).value||"2|23|59";
   try{localStorage.setItem("bul_batas",bt);}catch(e){}
   const [dOff,dH,dM]=bt.split("|").map(Number),wkL=skdrGetEpiWeeks(Y);
   const unit=SKDR_FASYANKES.map(f=>{let ada=0,tepat=0;
