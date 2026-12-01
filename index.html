@@ -816,12 +816,12 @@
         <button class="btn" onclick="bulBuat()">Buat Buletin</button>
       </div>
       <div style="margin-top:12px;padding-top:10px;border-top:1px dashed #cfd8d8;font-size:12.5px">
-        <b>Data historis untuk garis Minimal / Maksimal</b> (4 tahun sebelumnya, per penyakit per minggu)<br>
+        <b>Data historis untuk garis Minimal / Maksimal</b> (4 tahun sebelumnya). Bisa pilih beberapa file sekaligus; file laporan SKDR tahunan (LAPORAN_SKDR_2025.csv dan sejenisnya) langsung dikenali.<br>
         <span id="bulHistInfo" style="color:#5b6f73"></span><br>
         <button class="btn secondary" style="margin-top:6px" onclick="document.getElementById('bulHistFile').click()">Impor CSV</button>
         <button class="btn secondary" onclick="bulHistTemplate()">Unduh template</button>
         <button class="btn secondary" onclick="bulHistHapus()">Hapus data impor</button>
-        <input type="file" id="bulHistFile" accept=".csv,text/csv" style="display:none" onchange="bulHistImpor(this)">
+        <input type="file" id="bulHistFile" accept=".csv,text/csv,.txt" multiple style="display:none" onchange="bulHistImpor(this)">
       </div>
     </div>
     <div class="card" id="bulArsip">
@@ -4116,36 +4116,68 @@ function bulHistInfoUpdate(){
   const h=bulHistLoad(),ys=new Set();Object.values(h).forEach(o=>Object.keys(o).forEach(y=>ys.add(y)));
   el.textContent=ys.size?`Data impor tersedia untuk tahun ${[...ys].sort().join(", ")} (${Object.keys(h).length} penyakit).`:"Belum ada data impor. Tahun sebelumnya yang sudah ada di data laporan aplikasi dipakai otomatis.";
 }
+/* Samakan nama penyakit dari berbagai sumber (ejaan/awalan berbeda) ke satu kunci */
+function bulNorm(n){
+  return String(n||"").toLowerCase().replace(/\([^)]*\)/g,"").replace(/\byang\b/g,"").replace(/^\s*(suspek|kasus)\s+/,"")
+    .replace(/[^a-z0-9]/g,"").replace("pnemonia","pneumonia").replace("antrax","antraks").replace("pertussis","pertusis").replace("kluster","klaster");
+}
+/* Format laporan SKDR tahunan: ; sebagai pemisah, kolom No;Penyakit;1..52;Total */
+function bulParseWide(text,namaFile){
+  const t=text.replace(/^\uFEFF/,""),head=t.slice(0,3000),dl=head.split(";").length>head.split(",").length?";":",",lines=t.split(/\r?\n/);
+  let yr=null;for(const l of lines.slice(0,8)){const m=l.match(/Tahun\s+(\d{4})/i);if(m){yr=+m[1];break;}}
+  if(!yr){const m=String(namaFile).match(/(20\d{2})/);if(m)yr=+m[1];}
+  const hi=lines.findIndex(l=>{const c=l.split(dl);return c.length>10&&/^penyakit$/i.test((c[1]||"").trim());});
+  if(hi<0||!yr)return null;
+  const cols={};lines[hi].split(dl).forEach((h,j)=>{h=h.trim();if(/^\d+$/.test(h)){const w=+h;if(w>=1&&w<=52)cols[w]=j;}});
+  const rows=[];
+  for(let i=hi+1;i<lines.length;i++){
+    const c=lines[i].split(dl);if(!/^\d+$/.test((c[0]||"").trim()))break;   // berhenti di "Total Kunjungan"
+    const arr=Array(52).fill(null);
+    Object.keys(cols).forEach(w=>{const v=(c[cols[w]]||"").trim();if(v!=="")arr[w-1]=parseInt(v,10)||0;});   // kosong = belum ada data
+    rows.push({nama:(c[1]||"").trim(),arr});
+  }
+  return rows.length?{tahun:yr,rows}:null;
+}
 function bulHistImpor(inp){
-  const f=inp.files[0];if(!f)return;const r=new FileReader();
-  r.onload=()=>{
-    const ln=String(r.result).replace(/^\uFEFF/,"").split(/\r?\n/).filter(x=>x.trim());
-    const dl=l=>l.includes(";")?";":(l.includes("\t")?"\t":",");
-    const hd=ln.shift().split(dl(ln[0]||",")).map(x=>x.trim().toLowerCase().replace(/"/g,""));
-    const iT=hd.indexOf("tahun"),iM=hd.indexOf("minggu"),iP=hd.indexOf("penyakit"),iK=hd.indexOf("kasus");
-    if([iT,iM,iP,iK].some(i=>i<0)){toast("Judul kolom harus: tahun, minggu, penyakit, kasus.",true);return;}
-    const h=bulHistLoad();let n=0;
-    ln.forEach(l=>{const c=l.split(dl(l)).map(x=>x.trim().replace(/^"|"$/g,"")),y=parseInt(c[iT]),w=parseInt(c[iM]),nm=c[iP],k=parseInt(c[iK])||0;
-      if(!y||!w||w>52||w<1||!nm)return;h[nm]=h[nm]||{};h[nm][y]=h[nm][y]||Array(52).fill(0);h[nm][y][w-1]=k;n++;});
+  const files=[...inp.files];if(!files.length)return;
+  Promise.all(files.map(f=>new Promise(ok=>{const r=new FileReader();r.onload=()=>ok({n:f.name,t:String(r.result)});r.onerror=()=>ok({n:f.name,t:""});r.readAsText(f);}))).then(list=>{
+    const h=bulHistLoad(),thn=[],tak=new Set(),kanon=n=>{const p=(state.penyakit||[]).find(x=>bulNorm(x.nama)===bulNorm(n));return p?p.nama:null;};
+    let nBaris=0,gagal=[];
+    list.forEach(({n,t})=>{
+      const w=bulParseWide(t,n);
+      if(w){thn.push(w.tahun);w.rows.forEach(r=>{const k=kanon(r.nama);if(!k){tak.add(r.nama);return;}(h[k]=h[k]||{})[w.tahun]=r.arr;nBaris++;});return;}
+      // format sederhana: tahun,minggu,penyakit,kasus
+      const ln=t.replace(/^\uFEFF/,"").split(/\r?\n/).filter(x=>x.trim());if(!ln.length){gagal.push(n);return;}
+      const dl=x=>x.includes(";")?";":(x.includes("\t")?"\t":","),hd=ln.shift().split(dl(ln[0]||",")).map(x=>x.trim().toLowerCase().replace(/"/g,""));
+      const iT=hd.indexOf("tahun"),iM=hd.indexOf("minggu"),iP=hd.indexOf("penyakit"),iK=hd.indexOf("kasus");
+      if([iT,iM,iP,iK].some(i=>i<0)){gagal.push(n);return;}
+      ln.forEach(l=>{const c=l.split(dl(l)).map(x=>x.trim().replace(/^"|"$/g,"")),y=parseInt(c[iT]),wk=parseInt(c[iM]),nm=kanon(c[iP])||c[iP],k=parseInt(c[iK])||0;
+        if(!y||!wk||wk>52||wk<1||!nm)return;h[nm]=h[nm]||{};h[nm][y]=h[nm][y]||Array(52).fill(0);h[nm][y][wk-1]=k;nBaris++;});
+    });
     try{localStorage.setItem("bul_hist_v1",JSON.stringify(h));}catch(e){toast("Penyimpanan perangkat penuh.",true);return;}
-    inp.value="";bulHistInfoUpdate();toast("✓ "+n+" baris data historis diimpor.");
-  };r.readAsText(f);
+    inp.value="";bulHistInfoUpdate();
+    let msg=nBaris?`✓ Data historis dimuat${thn.length?" (tahun "+thn.sort().join(", ")+")":""}: ${nBaris} baris penyakit.`:"Tidak ada data yang bisa dibaca.";
+    if(tak.size)msg+=" Nama tidak dikenali dan dilewati: "+[...tak].join(", ")+".";
+    if(gagal.length)msg+=" Format tidak dikenali: "+gagal.join(", ")+".";
+    toast(msg,!nBaris||tak.size>0||gagal.length>0);
+  });
 }
 function bulHistHapus(){if(!confirm("Hapus semua data historis hasil impor di perangkat ini?"))return;localStorage.removeItem("bul_hist_v1");bulHistInfoUpdate();toast("Data impor dihapus.");}
 function bulUnduh(nama,blob){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=nama;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},1000);}
 function bulHistTemplate(){bulUnduh("template_data_historis.csv",new Blob(["\uFEFFtahun,minggu,penyakit,kasus\n2025,1,ILI (Influenza Like Illness),21\n2025,2,ILI (Influenza Like Illness),18\n2025,1,Diare Akut,12\n"],{type:"text/csv"}));}
 function bulMinMax(nm,Y){
   const imp=bulHistLoad(),impYears=new Set();Object.values(imp).forEach(o=>Object.keys(o).forEach(y=>impYears.add(+y)));
-  const impNm=Object.keys(imp).find(k=>k.toLowerCase()===nm.toLowerCase()),yrs=[];
+  const impNm=Object.keys(imp).find(k=>bulNorm(k)===bulNorm(nm)),yrs=[];
   for(let y=Y-4;y<Y;y++){
     let arr=null;
-    if(impYears.has(y))arr=(impNm&&imp[impNm][y])||Array(52).fill(0);
+    if(impYears.has(y))arr=(impNm&&imp[impNm][y])||null;   // penyakit belum dicatat pada tahun itu = tahun dilewati
     else{const ks=state.kasus.filter(k=>{const w=isoWeekKey(k.tanggal_lapor);return w!=="?"&&parseInt(w)===y;});
       if(ks.length){arr=Array(52).fill(0);ks.filter(k=>k.nama_penyakit===nm).forEach(k=>{const w=parseInt(isoWeekKey(k.tanggal_lapor).split("-M")[1]);if(w>=1&&w<=52)arr[w-1]++;});}}
     if(arr)yrs.push(arr);
   }
   if(!yrs.length)return null;
-  return{n:yrs.length,min:Array.from({length:52},(_,i)=>Math.min(...yrs.map(a=>a[i]||0))),max:Array.from({length:52},(_,i)=>Math.max(...yrs.map(a=>a[i]||0)))};
+  const pick=(i,f)=>{const v=yrs.map(a=>a[i]).filter(x=>x!=null);return v.length?f(...v):0;};
+  return{n:yrs.length,min:Array.from({length:52},(_,i)=>pick(i,Math.min)),max:Array.from({length:52},(_,i)=>pick(i,Math.max))};
 }
 /* ---------- ARSIP BULETIN ---------- */
 let bulCurrent=null,bulRemote={};
@@ -4399,7 +4431,7 @@ ${adaSkdr?`<div class="sub">Ketepatan minggu 1 - ${W}</div><div class="card">${b
 <section class="page">${head}<div class="sec">LAPORAN SURVEILANS BERBASIS INDIKATOR</div>
 <div class="sub">Grafik Penyakit SKDR Minggu 1 - ${W}</div><div class="card">${bulSvg(kumSorted.map(x=>x[0]),kumSorted.map(x=>x[1]),"#2b8cb8",true,700,250)}</div>
 <div class="sub">Tren Penyakit SKDR M1 - M${W} Tahun ${Y}</div>
-<div class="g2">${trenNama.map(([nm])=>`<div class="card"><h4>${bulEsc(nm)}</h4>${trenChart(nm,330,140)}</div>`).join("")}</div>
+<div class="g2">${trenNama.map(nm=>`<div class="card"><h4>${bulEsc(nm)}</h4>${trenChart(nm,330,140)}</div>`).join("")}</div>
 <p class="pad" contenteditable style="margin-top:10px">Total kasus SKDR minggu ke-1 sampai ${W} adalah <b>${totalKum} kasus</b>. Penyakit terbanyak adalah ${topKum}.</p><div class="foot">3</div></section>
 <section class="page">${head}<div class="sec">FOKUS PENYAKIT MINGGU INI</div><div class="sub">${bulEsc(fokus||"-")}</div>
 <p class="pad" contenteditable>Penyakit yang menjadi fokus pada minggu ke-${W} Tahun ${Y} adalah <b>${bulEsc(fokus||"-")}</b>. Jumlah kasus pada minggu ini <b>${mingguIni[fokus]||0}</b> dan kumulatif sampai minggu ke-${W} sebanyak <b>${kF.length}</b> kasus.${mmF&&(mingguIni[fokus]||0)>mmF.max[W-1]?` Jumlah kasus minggu ini <b>melampaui batas maksimal</b> ${mmF.n} tahun terakhir pada minggu yang sama (${mmF.max[W-1]} kasus).`:""}</p>
